@@ -308,12 +308,12 @@ static bool launch_expert_pairs_grouped(const ExpDesc* tab, const int* d_ids, co
 #if defined(STRATA_USE_HIP)
     const int hip_gen = hip_grouped_arch_gen();
     const bool hip_use_i8 = (hip_gen == 11 || hip_gen == 12) && g_grouped_i8 > 0 && sc.aq != nullptr && sc.as != nullptr;
-    const bool hip_use_r2 = (hip_gen == 10);
+    const bool hip_use_r2 = (hip_gen == 10 || hip_gen == 9);  // gfx906 (Vega, gen 9) reuses the RDNA2 r2 fdot2/sdot4 grouped path (hip_compat logical-wave32-on-wave64)
     // RDNA2 (gfx103x): zero-spill fdot2 (64x16) is default (RX 6700 XT A/B: 317.8 vs 313.8 tok/s, golden 97.28% vs 96.77%);
     // NCX_R2_SDOT4=1 selects the 8-row v_dot4_i32_i8 (sdot4) grouped prefill kernel.
     static const int r2_sdot4_env = std::getenv("NCX_R2_SDOT4") ? std::atoi(std::getenv("NCX_R2_SDOT4")) : 0;
     const bool hip_use_r2_sdot4 = hip_use_r2 && (r2_sdot4_env != 0) && sc.aq != nullptr && sc.as != nullptr;
-    if (hip_gen != 10 && hip_gen != 11 && hip_gen != 12) return false;
+    if (hip_gen != 10 && hip_gen != 9 && hip_gen != 11 && hip_gen != 12) return false;
     { static bool said = false; if (!said) { said = true;
         std::fprintf(stderr, "[ncx] grouped prefill experts active (%s)\n",
                      hip_use_r2_sdot4 ? "AMD RDNA2 sdot4" : (hip_use_r2 ? "AMD RDNA2 fdot2" : (hip_use_i8 ? "AMD INT8 WMMA" : "AMD f16 WMMA"))); } }

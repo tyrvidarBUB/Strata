@@ -18,7 +18,9 @@
 #define NCX_HIP_HAVE_I8_WMMA 1
 #endif
 
-#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
+// gfx906 (Vega, MI50/MI60) has v_dot2_f32_f16 (fdot2) and v_dot4_i32_i8 (sdot4) but no WMMA; it reuses the
+// RDNA2 fdot2 trunk GEMM below. Opt-in at runtime via NCX_WMMA_GEMM=1 (the default path stays the dequant+bf16 one).
+#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__) || defined(__gfx906__))
 #define NCX_HIP_HAVE_FDOT2 1
 #endif
 
@@ -715,7 +717,7 @@ static float* g_asc = nullptr;
 static _Float16* g_xh = nullptr;
 static size_t g_ah_cap = 0, g_asc_cap = 0, g_xh_cap = 0;
 static int g_gemm_wmma_on = 0;  // controlled by arch table / NCX_WMMA_GEMM
-static int g_hip_arch_gen = 0;  // 12 = RDNA4, 11 = RDNA3/3.5, 10 = RDNA2
+static int g_hip_arch_gen = 0;  // 12 = RDNA4, 11 = RDNA3/3.5, 10 = RDNA2, 9 = gfx906 (Vega, reuses the RDNA2 fdot2 path)
 
 static int hip_arch_gen() {
     if (g_hip_arch_gen != 0) return g_hip_arch_gen;
@@ -727,6 +729,7 @@ static int hip_arch_gen() {
         if (g.rfind("gfx120", 0) == 0) g_hip_arch_gen = 12;
         else if (g.rfind("gfx11", 0) == 0) g_hip_arch_gen = 11;
         else if (g.rfind("gfx103", 0) == 0) g_hip_arch_gen = 10;
+        else if (g.rfind("gfx906", 0) == 0) g_hip_arch_gen = 9;  // Vega gfx906: fdot2 (v_dot2_f32_f16) is present, wave-agnostic GEMM
         else g_hip_arch_gen = -1;
     } else {
         g_hip_arch_gen = -1;
@@ -770,7 +773,7 @@ static bool launch_hip_gemm_impl(
         }
         return true;
     }
-    if (gen == 10) {
+    if (gen == 10 || gen == 9) {  // RDNA2 fdot2 path; gfx906 (Vega, gen 9) reuses it: k_hip_xh_f16 prep + k_gemm_fdot2_64_r2 (v_dot2_f32_f16)
         const size_t need_h = (size_t)M * K * sizeof(_Float16);
         if (need_h > g_xh_cap) {
             if (g_xh) cudaFree(g_xh);

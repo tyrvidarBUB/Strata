@@ -1,6 +1,7 @@
 #pragma once
 
-// CUDA device intrinsics used by Strata kernels on supported wave32 HIP targets.
+// CUDA device intrinsics used by Strata kernels on wave32 HIP targets (RDNA2/3/4) and the
+// MI50 / MI60 logical-wave32-on-wave64 path (gfx906).
 // This header is included only from the HIP cuda_runtime compatibility shim.
 #if defined(__HIPCC__)
 #include <hip/hip_version.h>
@@ -25,6 +26,10 @@ __device__ __forceinline__ int dp4a(int a, int b, int c) {
     // both packed operands signed to preserve CUDA __dp4a semantics; keep the
     // portable path for other HIP compilers/targets.
     return __builtin_amdgcn_sudot4(true, a, true, b, c, false);
+#elif defined(__gfx906__) && __has_builtin(__builtin_amdgcn_sdot4) && !defined(STRATA_MI50_SCALAR_DP4A)
+    // MI50 / MI60 (gfx906): native signed dot4 (v_dot4_i32_i8), wrapping accumulator (no saturation).
+    // The dot is per-lane, so the logical-wave32-on-wave64 split needs no special handling here.
+    return __builtin_amdgcn_sdot4(a, b, c, false);
 #elif (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__)) && __has_builtin(__builtin_amdgcn_sdot4)
     // RDNA2 has no sudot4 (that is gfx11+), but it has the plain signed v_dot4_i32_i8 (dot1-insts): the same
     // signed x signed byte products accumulated modulo 2^32, no clamp.
@@ -91,7 +96,8 @@ __device__ __forceinline__ int vcmpne4(int a, int b) {
 }
 
 // CUDA's mask argument describes participating lanes. The current kernel set uses full
-// wave32 masks; reject future partial-mask use instead of silently dropping its semantics.
+// logical wave32 masks, including width-8 subgroups; HIP's width parameter keeps each group
+// separate on physical wave64. Reject future partial-mask use instead of silently dropping its semantics.
 __device__ __forceinline__ void require_full_wave_mask(uint32_t mask) {
     if (mask != 0xffffffffu) __builtin_trap();
 }
@@ -133,12 +139,26 @@ __device__ __forceinline__ T shfl_sync(uint32_t mask, T value, int source_lane, 
 
 __device__ __forceinline__ unsigned ballot_sync(uint32_t mask, int predicate) {
     require_full_wave_mask(mask);
+#if defined(__gfx906__)
+    // One physical wave64 contains two independent CUDA-shaped logical warps.
+    // HIP ballot returns 64 bits: the upper half must not reuse the lower half's votes.
+    // Use the linear workgroup index, not threadIdx.x (kernels also launch 2D/3D blocks).
+    const unsigned linear = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+    return static_cast<unsigned>(__ballot(predicate) >> (linear & 32u));
+#else
     return static_cast<unsigned>(__ballot(predicate));
+#endif
 }
 
 __device__ __forceinline__ int any_sync(uint32_t mask, int predicate) {
     require_full_wave_mask(mask);
+#if defined(__gfx906__)
+    // Logical wave32: only this half-warp's 32 lanes count, not the whole physical wave64.
+    // Route through ballot_sync so the gfx906 half-shift applies (raw __any would OR both halves).
+    return ballot_sync(mask, predicate) != 0u ? 1 : 0;
+#else
     return __any(predicate);
+#endif
 }
 
 // Exact wave32 emulation of CUDA's __match_any_sync(0xffffffffu, value).

@@ -649,7 +649,11 @@ int g_w1r = 4, g_w2p = 4;  // launch shapes from the arch table (ncx_arch.hpp)
 int g_expert_int8 = 0;      // int8 activations + dp4a expert kernels (arch table / NCX_EXPERT_INT8)
 
 void set_grouped_dp4a(int mode) { g_grouped_dp4a = mode; }
-void set_grouped_prefill(bool on) { g_grouped_on = on ? 1 : 0; }
+void set_grouped_prefill(bool on) {
+    // NCX_GROUPED=1 forces grouped-expert prefill on regardless of the arch table (opt-in lane; e.g. the gfx906 fdot2/sdot4 grouped path).
+    static const int force = std::getenv("NCX_GROUPED") ? std::atoi(std::getenv("NCX_GROUPED")) : 0;
+    g_grouped_on = (on || force != 0) ? 1 : 0;
+}
 void set_grouped_i8(int mode) { g_grouped_i8 = mode; }
 void set_bw_experts(bool on) {
     g_bw_on = 0;
